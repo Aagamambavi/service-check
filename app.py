@@ -46,6 +46,14 @@ APPROVED_URLS = (
 )
 MAX_RESPONSE_BYTES = 64 * 1024
 
+INCIDENT_FAILURE_THRESHOLD = 3
+INCIDENT_SUGGESTIONS = {
+    "Failed": "Check whether the endpoint returns the expected HTTP status.",
+    "Missing expected text": "Check the endpoint response and the expected text setting.",
+    "Timed out": "Check the endpoint response time and the configured timeout.",
+    "Connection failed": "Check DNS, network connectivity, and whether the endpoint is running.",
+}
+
 
 class User(UserMixin, db.Model):
     __tablename__ = "users"
@@ -93,6 +101,59 @@ class CheckResult(db.Model):
     response_ms = db.Column(db.Integer)
     outcome = db.Column(db.String(30), nullable=False)
     checked_at = db.Column(db.DateTime(timezone=True), nullable=False)
+
+
+class Incident(db.Model):
+    __tablename__ = "service_incidents"
+
+    id = db.Column(db.Integer, primary_key=True)
+    service_id = db.Column(
+        db.Integer,
+        db.ForeignKey("monitored_services.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    opened_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    recovered_at = db.Column(db.DateTime(timezone=True))
+    failure_outcome = db.Column(db.String(30), nullable=False)
+    actual_status = db.Column(db.Integer)
+    suggestion = db.Column(db.String(250), nullable=False)
+
+
+def update_incident(result):
+    incident = Incident.query.filter_by(
+        service_id=result.service_id,
+        recovered_at=None,
+    ).first()
+
+    if result.outcome == "Passed":
+        if incident is not None:
+            incident.recovered_at = result.checked_at
+        return
+
+    if incident is not None:
+        return
+
+    recent_checks = (
+        CheckResult.query.filter_by(service_id=result.service_id)
+        .order_by(CheckResult.id.desc())
+        .limit(INCIDENT_FAILURE_THRESHOLD)
+        .all()
+    )
+    if len(recent_checks) != INCIDENT_FAILURE_THRESHOLD:
+        return
+    if any(check.outcome == "Passed" for check in recent_checks):
+        return
+
+    db.session.add(Incident(
+        service_id=result.service_id,
+        opened_at=result.checked_at,
+        failure_outcome=result.outcome,
+        actual_status=result.status,
+        suggestion=INCIDENT_SUGGESTIONS.get(
+            result.outcome, "Review the latest check result and endpoint settings."
+        ),
+    ))
 
 
 def valid_form_token():
@@ -276,6 +337,7 @@ def delete_service(service_id):
         id=service_id, owner_id=current_user.id
     ).with_for_update().first_or_404()
     CheckResult.query.filter_by(service_id=service.id).delete()
+    Incident.query.filter_by(service_id=service.id).delete()
     db.session.delete(service)
     db.session.commit()
     flash("Service removed.", "success")
@@ -347,6 +409,8 @@ def record_service_check(service):
         checked_at=datetime.now(timezone.utc),
     )
     db.session.add(result)
+    db.session.flush()
+    update_incident(result)
     db.session.commit()
     return True
 
@@ -384,7 +448,19 @@ def service_history(service_id):
         .limit(50)
         .all()
     )
-    return render_template("service_history.html", service=service, checks=checks)
+    incidents = (
+        Incident.query.filter_by(service_id=service.id)
+        .order_by(Incident.opened_at.desc(), Incident.id.desc())
+        .limit(50)
+        .all()
+    )
+    return render_template(
+        "service_history.html",
+        service=service,
+        checks=checks,
+        incidents=incidents,
+        incident_failure_threshold=INCIDENT_FAILURE_THRESHOLD,
+    )
 
 
 def check_saved_services():
