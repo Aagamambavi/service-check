@@ -10,7 +10,53 @@
 
 <section class="card">
     <a href="{{ url_for('services') }}">Back to monitored services</a>
+    <h2>Incidents</h2>
+    <p>
+        An incident opens after {{ incident_failure_threshold }} consecutive failed checks
+        and closes after a passing check. Times are in UTC.
+    </p>
 
+    {% if incidents %}
+    <table>
+        <thead>
+            <tr>
+                <th scope="col">State</th>
+                <th scope="col">Opened at</th>
+                <th scope="col">Recovered at</th>
+                <th scope="col">Opening failure</th>
+                <th scope="col">Troubleshooting suggestion</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for incident in incidents %}
+            <tr>
+                <td>{{ "Recovered" if incident.recovered_at else "Open" }}</td>
+                <td>{{ incident.opened_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+                <td>
+                    {% if incident.recovered_at %}
+                    {{ incident.recovered_at.strftime('%Y-%m-%d %H:%M:%S') }}
+                    {% else %}
+                    —
+                    {% endif %}
+                </td>
+                <td>
+                    {{ incident.failure_outcome }}
+                    {% if incident.actual_status is not none %}
+                    (HTTP {{ incident.actual_status }})
+                    {% endif %}
+                </td>
+                <td>{{ incident.suggestion }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p>No incidents have been recorded yet.</p>
+    {% endif %}
+</section>
+
+<section class="card">
+    <h2>Recent checks</h2>
     {% if checks %}
     <p>Showing the latest {{ checks | length }} checks, newest first. Times are in UTC.</p>
     <table>
