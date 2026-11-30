@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+
+{% block title %}Check History | Service Check{% endblock %}
+
+{% block content %}
+<section class="hero">
+    <h1>{{ service.name }} check history</h1>
+    <p>{{ service.url }}</p>
+</section>
+
+<section class="card">
+    <a href="{{ url_for('services') }}">Back to monitored services</a>
+
+    {% if checks %}
+    <p>Showing the latest {{ checks | length }} checks, newest first. Times are in UTC.</p>
+    <table>
+        <thead>
+            <tr>
+                <th scope="col">Checked at</th>
+                <th scope="col">HTTP status</th>
+                <th scope="col">Response time</th>
+                <th scope="col">Outcome</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for check in checks %}
+            <tr>
+                <td>{{ check.checked_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+                <td>{{ check.status if check.status is not none else "No response" }}</td>
+                <td>{{ (check.response_ms ~ " ms") if check.response_ms is not none else "Unavailable" }}</td>
+                <td>{{ check.outcome }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p>No checks have been recorded yet.</p>
+    {% endif %}
+</section>
+{% endblock %}

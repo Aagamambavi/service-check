@@ -92,6 +92,11 @@
         }
         item.appendChild(details);
 
+        const history = document.createElement("a");
+        history.href = service.history_url;
+        history.textContent = "View check history";
+        item.appendChild(history);
+
         if (service.check_url) {
             item.appendChild(actionForm(service.check_url, "Check now"));
         }
