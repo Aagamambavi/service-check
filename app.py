@@ -5,6 +5,7 @@ from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from time import monotonic
 from urllib.parse import urlsplit
 
+import click
 from dotenv import load_dotenv
 from flask import Flask, flash, redirect, render_template, request, session, url_for
 from flask_login import (
@@ -281,21 +282,16 @@ def delete_service(service_id):
     return redirect(url_for("services"))
 
 
-@app.route("/services/<int:service_id>/check", methods=["POST"])
-@login_required
-def check_service(service_id):
-    if not valid_form_token():
-        return "Invalid form token. Reload the page and try again.", 400
+def record_service_check(service):
+    service_id = service.id
+    settings = (
+        service.url,
+        service.expected_status,
+        service.timeout_seconds,
+        service.expected_text,
+    )
 
-    service = MonitoredService.query.filter_by(
-        id=service_id, owner_id=current_user.id
-    ).first_or_404()
-
-    if not can_check(service):
-        flash("Update this service to use an approved URL and timeout.", "error")
-        return redirect(url_for("services"))
-
-    # The URL must exactly match an approved endpoint. Redirects are never followed.
+    # Callers check the approved URL list. The HTTP client does not follow redirects.
     target = urlsplit(service.url)
     connection_class = HTTPSConnection if target.scheme == "https" else HTTPConnection
     connection = connection_class(target.hostname, timeout=service.timeout_seconds)
@@ -328,11 +324,20 @@ def check_service(service_id):
     finally:
         connection.close()
 
-    if not MonitoredService.query.filter_by(
-        id=service_id, owner_id=current_user.id
-    ).with_for_update().first():
-        flash("The service was removed before the check finished.", "error")
-        return redirect(url_for("services"))
+    current = (
+        MonitoredService.query.filter_by(id=service_id)
+        .populate_existing()
+        .with_for_update()
+        .first()
+    )
+    if current is None or settings != (
+        current.url,
+        current.expected_status,
+        current.timeout_seconds,
+        current.expected_text,
+    ):
+        db.session.rollback()
+        return False
 
     result = CheckResult(
         service_id=service_id,
@@ -343,9 +348,74 @@ def check_service(service_id):
     )
     db.session.add(result)
     db.session.commit()
+    return True
 
-    flash("Check recorded.", "success")
+
+@app.route("/services/<int:service_id>/check", methods=["POST"])
+@login_required
+def check_service(service_id):
+    if not valid_form_token():
+        return "Invalid form token. Reload the page and try again.", 400
+
+    service = MonitoredService.query.filter_by(
+        id=service_id, owner_id=current_user.id
+    ).first_or_404()
+
+    if not can_check(service):
+        flash("Update this service to use an approved URL and timeout.", "error")
+        return redirect(url_for("services"))
+
+    if record_service_check(service):
+        flash("Check recorded.", "success")
+    else:
+        flash("The service changed before the check finished. Try again.", "error")
     return redirect(url_for("services"))
+
+
+@app.route("/services/<int:service_id>/history")
+@login_required
+def service_history(service_id):
+    service = MonitoredService.query.filter_by(
+        id=service_id, owner_id=current_user.id
+    ).first_or_404()
+    checks = (
+        CheckResult.query.filter_by(service_id=service.id)
+        .order_by(CheckResult.checked_at.desc(), CheckResult.id.desc())
+        .limit(50)
+        .all()
+    )
+    return render_template("service_history.html", service=service, checks=checks)
+
+
+def check_saved_services():
+    service_ids = [row.id for row in db.session.query(MonitoredService.id).all()]
+    db.session.rollback()
+    recorded = 0
+
+    for service_id in service_ids:
+        service = db.session.get(MonitoredService, service_id)
+        if service is not None and can_check(service) and record_service_check(service):
+            recorded += 1
+        db.session.remove()
+
+    click.echo(f"Scheduled checks completed. Recorded {recorded} result(s).")
+
+
+@app.cli.command("check-saved-services")
+def run_scheduled_checks():
+    if db.engine.dialect.name != "postgresql":
+        check_saved_services()
+        return
+
+    # Only one scheduled run may hold this PostgreSQL lock at a time.
+    with db.engine.connect() as connection:
+        if not connection.execute(text("SELECT pg_try_advisory_lock(342003)")).scalar():
+            click.echo("Another scheduled run is already active.")
+            return
+        try:
+            check_saved_services()
+        finally:
+            connection.execute(text("SELECT pg_advisory_unlock(342003)"))
 
 
 @app.route("/api/services")
@@ -383,6 +453,7 @@ def search_services():
             "expected_text": service.expected_text,
             "last_check": latest_check(service.id),
             "check_url": check_url,
+            "history_url": url_for("service_history", service_id=service.id),
             "edit_url": url_for("edit_service", service_id=service.id),
             "delete_url": url_for("delete_service", service_id=service.id),
         })
@@ -397,7 +468,7 @@ def health():
 
 with app.app_context():
     with db.engine.begin() as connection:
-        # Let one Gunicorn worker at a time check and create PostgreSQL tables.
+        # Let one worker at a time check and create PostgreSQL tables.
         if connection.dialect.name == "postgresql":
             connection.execute(text("SELECT pg_advisory_xact_lock(342002)"))
         db.metadata.create_all(bind=connection)
