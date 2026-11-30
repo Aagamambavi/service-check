@@ -3,8 +3,8 @@ import secrets
 from time import time
 from urllib.parse import urlencode
 
-from authlib.integrations.flask_client import OAuth
 from authlib.integrations.base_client import OAuthError
+from authlib.integrations.flask_client import OAuth
 from flask import flash, redirect, render_template, request, session, url_for
 from flask_login import current_user, login_user, logout_user
 from sqlalchemy import text
@@ -129,8 +129,12 @@ def cognito_account_setup():
     if action == "link":
         email = request.form.get("legacy_email", "").strip().lower()
         password = request.form.get("legacy_password", "")
-        user = User.query.filter_by(email=email).first()
 
+        if email != pending["email"]:
+            flash("Use the same email you verified with Cognito.", "error")
+            return redirect(url_for("cognito_account_setup"))
+
+        user = User.query.filter_by(email=pending["email"]).first()
         if user is None or not user.check_password(password):
             flash("The existing email or password is incorrect.", "error")
             return redirect(url_for("cognito_account_setup"))
@@ -146,7 +150,7 @@ def cognito_account_setup():
             return redirect(url_for("cognito_account_setup"))
 
         if User.query.filter_by(email=pending["email"]).first():
-            flash("An account already uses this email. Link it below.", "error")
+            flash("An account already uses this email. Link it above.", "error")
             return redirect(url_for("cognito_account_setup"))
 
         user = User(full_name=name, email=pending["email"])
