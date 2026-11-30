@@ -1,7 +1,7 @@
 import os
 import secrets
 from datetime import datetime, timezone
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -39,6 +39,11 @@ login_manager.login_view = "login"
 login_manager.login_message = "Please log in first."
 
 DEMO_URL = "http://service-check-alb-556869103.us-east-2.elb.amazonaws.com/health"
+APPROVED_URLS = (
+    DEMO_URL,
+    "https://dohjkp7kpab4i.cloudfront.net/health",
+)
+MAX_RESPONSE_BYTES = 64 * 1024
 
 
 class User(UserMixin, db.Model):
@@ -89,27 +94,6 @@ class CheckResult(db.Model):
     checked_at = db.Column(db.DateTime(timezone=True), nullable=False)
 
 
-def valid_service_url(value):
-    if not value or len(value) > 2048:
-        return False
-
-    if any(char.isspace() or ord(char) < 32 for char in value):
-        return False
-
-    try:
-        parsed = urlsplit(value)
-        port = parsed.port
-        return (
-            parsed.scheme in ("http", "https")
-            and bool(parsed.hostname)
-            and parsed.username is None
-            and parsed.password is None
-            and (port is None or 1 <= port <= 65535)
-        )
-    except ValueError:
-        return False
-
-
 def valid_form_token():
     expected = session.get("services_csrf", "").encode("ascii")
     submitted = request.form.get("csrf_token", "").encode("utf-8")
@@ -117,11 +101,7 @@ def valid_form_token():
 
 
 def can_check(service):
-    return (
-        service.url == DEMO_URL
-        and 1 <= service.timeout_seconds <= 10
-        and not service.expected_text
-    )
+    return service.url in APPROVED_URLS and 1 <= service.timeout_seconds <= 30
 
 
 def latest_check(service_id):
@@ -212,6 +192,30 @@ def logout():
     return redirect(url_for("home"))
 
 
+def service_form_values():
+    return {
+        "name": request.form.get("name", "").strip(),
+        "url": request.form.get("url", "").strip(),
+        "expected_status": request.form.get("expected_status", type=int),
+        "timeout_seconds": request.form.get("timeout_seconds", type=int),
+        "expected_text": request.form.get("expected_text", "").strip() or None,
+    }
+
+
+def service_form_error(values):
+    if not 1 <= len(values["name"]) <= 100:
+        return "Enter a service name between 1 and 100 characters."
+    if values["url"] not in APPROVED_URLS:
+        return "Select an approved monitoring URL."
+    if not 100 <= (values["expected_status"] or 0) <= 599:
+        return "Enter an expected HTTP status between 100 and 599."
+    if not 1 <= (values["timeout_seconds"] or 0) <= 30:
+        return "Enter a timeout between 1 and 30 seconds."
+    if len(values["expected_text"] or "") > 250:
+        return "Expected response text must be 250 characters or fewer."
+    return None
+
+
 @app.route("/services", methods=["GET", "POST"])
 @login_required
 def services():
@@ -219,35 +223,15 @@ def services():
         if not valid_form_token():
             return "Invalid form token. Reload the page and try again.", 400
 
-        name = request.form.get("name", "").strip()
-        url = request.form.get("url", "").strip()
-        expected_text = request.form.get("expected_text", "").strip()
-        expected_status = request.form.get("expected_status", type=int)
-        timeout_seconds = request.form.get("timeout_seconds", type=int)
-
-        if not name or len(name) > 100:
-            flash("Enter a service name between 1 and 100 characters.", "error")
-        elif not valid_service_url(url):
-            flash("Enter a valid HTTP or HTTPS URL without credentials.", "error")
-        elif expected_status is None or not 100 <= expected_status <= 599:
-            flash("Enter an expected HTTP status between 100 and 599.", "error")
-        elif timeout_seconds is None or not 1 <= timeout_seconds <= 30:
-            flash("Enter a timeout between 1 and 30 seconds.", "error")
-        elif len(expected_text) > 250:
-            flash("Expected response text must be 250 characters or fewer.", "error")
-        else:
-            service = MonitoredService(
-                owner_id=current_user.id,
-                name=name,
-                url=url,
-                expected_status=expected_status,
-                timeout_seconds=timeout_seconds,
-                expected_text=expected_text or None,
-            )
-            db.session.add(service)
+        values = service_form_values()
+        error = service_form_error(values)
+        if not error:
+            db.session.add(MonitoredService(owner_id=current_user.id, **values))
             db.session.commit()
             flash("Service saved.", "success")
             return redirect(url_for("services"))
+
+        flash(error, "error")
 
     if "services_csrf" not in session:
         session["services_csrf"] = secrets.token_urlsafe(32)
@@ -255,8 +239,46 @@ def services():
     return render_template(
         "services.html",
         csrf_token=session["services_csrf"],
-        demo_url=DEMO_URL,
+        approved_urls=APPROVED_URLS,
     )
+
+
+@app.route("/services/<int:service_id>/edit", methods=["POST"])
+@login_required
+def edit_service(service_id):
+    if not valid_form_token():
+        return "Invalid form token. Reload the page and try again.", 400
+
+    service = MonitoredService.query.filter_by(
+        id=service_id, owner_id=current_user.id
+    ).first_or_404()
+    values = service_form_values()
+    error = service_form_error(values)
+    if error:
+        flash(error, "error")
+    else:
+        for field, value in values.items():
+            setattr(service, field, value)
+        db.session.commit()
+        flash("Service updated.", "success")
+
+    return redirect(url_for("services"))
+
+
+@app.route("/services/<int:service_id>/delete", methods=["POST"])
+@login_required
+def delete_service(service_id):
+    if not valid_form_token():
+        return "Invalid form token. Reload the page and try again.", 400
+
+    service = MonitoredService.query.filter_by(
+        id=service_id, owner_id=current_user.id
+    ).with_for_update().first_or_404()
+    CheckResult.query.filter_by(service_id=service.id).delete()
+    db.session.delete(service)
+    db.session.commit()
+    flash("Service removed.", "success")
+    return redirect(url_for("services"))
 
 
 @app.route("/services/<int:service_id>/check", methods=["POST"])
@@ -270,12 +292,13 @@ def check_service(service_id):
     ).first_or_404()
 
     if not can_check(service):
-        flash("Use the demo URL, a timeout of 1 to 10 seconds, and blank expected text.", "error")
+        flash("Update this service to use an approved URL and timeout.", "error")
         return redirect(url_for("services"))
 
-    # Use the app's fixed demo destination. HTTPConnection does not follow redirects.
-    target = urlsplit(DEMO_URL)
-    connection = HTTPConnection(target.hostname, timeout=service.timeout_seconds)
+    # The URL must exactly match an approved endpoint. Redirects are never followed.
+    target = urlsplit(service.url)
+    connection_class = HTTPSConnection if target.scheme == "https" else HTTPConnection
+    connection = connection_class(target.hostname, timeout=service.timeout_seconds)
     started = monotonic()
     actual_status = None
     response_ms = None
@@ -286,7 +309,18 @@ def check_service(service_id):
             actual_status = response.status
             response_ms = round((monotonic() - started) * 1000)
 
-        outcome = "Passed" if actual_status == service.expected_status else "Failed"
+            outcome = "Failed"
+            if actual_status == service.expected_status:
+                if not service.expected_text:
+                    outcome = "Passed"
+                else:
+                    body = response.read(MAX_RESPONSE_BYTES).decode(
+                        "utf-8", errors="replace"
+                    )
+                    if service.expected_text in body:
+                        outcome = "Passed"
+                    else:
+                        outcome = "Missing expected text"
     except TimeoutError:
         outcome = "Timed out"
     except (OSError, HTTPException):
@@ -294,8 +328,14 @@ def check_service(service_id):
     finally:
         connection.close()
 
+    if not MonitoredService.query.filter_by(
+        id=service_id, owner_id=current_user.id
+    ).with_for_update().first():
+        flash("The service was removed before the check finished.", "error")
+        return redirect(url_for("services"))
+
     result = CheckResult(
-        service_id=service.id,
+        service_id=service_id,
         status=actual_status,
         response_ms=response_ms,
         outcome=outcome,
@@ -343,6 +383,8 @@ def search_services():
             "expected_text": service.expected_text,
             "last_check": latest_check(service.id),
             "check_url": check_url,
+            "edit_url": url_for("edit_service", service_id=service.id),
+            "delete_url": url_for("delete_service", service_id=service.id),
         })
 
     return {"services": results}
