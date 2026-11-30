@@ -5,17 +5,14 @@
 {% block content %}
 <section class="hero">
     <h1>Monitored Services</h1>
-    <p>Save and search service endpoints, or run a live check on the demo endpoint.</p>
+    <p>Save, search, and manage monitored services. Run a live check on an approved endpoint.</p>
 </section>
 
 <section class="card">
     <h2>Add a service</h2>
-    <p>
-        To use Check now, save <code>{{ demo_url }}</code>, set a timeout of
-        1 to 10 seconds, and leave expected response text blank.
-    </p>
+    <p>Select an approved endpoint and choose what counts as a passing check.</p>
 
-    <form method="post" action="{{ url_for('services') }}">
+    <form id="service-form" method="post" action="{{ url_for('services') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
         <p>
@@ -25,7 +22,12 @@
 
         <p>
             <label for="url">Website or API URL</label><br>
-            <input id="url" name="url" type="url" maxlength="2048" placeholder="https://example.com/" required>
+            <select id="url" name="url" required>
+                <option value="">Choose an approved endpoint</option>
+                {% for url in approved_urls %}
+                <option value="{{ url }}">{{ url }}</option>
+                {% endfor %}
+            </select>
         </p>
 
         <p>
@@ -61,6 +63,7 @@
 </section>
 
 <script>
+    const serviceForm = document.getElementById("service-form");
     const searchForm = document.getElementById("search-form");
     const searchInput = document.getElementById("query");
     const searchMessage = document.getElementById("search-message");
@@ -90,25 +93,56 @@
         item.appendChild(details);
 
         if (service.check_url) {
-            const form = document.createElement("form");
-            form.method = "post";
-            form.action = service.check_url;
-
-            const token = document.createElement("input");
-            token.type = "hidden";
-            token.name = "csrf_token";
-            token.value = csrfToken;
-
-            const button = document.createElement("button");
-            button.type = "submit";
-            button.className = "secondary-button";
-            button.textContent = "Check now";
-
-            form.append(token, button);
-            item.appendChild(form);
+            item.appendChild(actionForm(service.check_url, "Check now"));
         }
 
+        const edit = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Edit service";
+
+        const editForm = serviceForm.cloneNode(true);
+        editForm.removeAttribute("id");
+        editForm.action = service.edit_url;
+
+        for (const label of editForm.querySelectorAll("label")) {
+            const field = editForm.querySelector("[id='" + label.htmlFor + "']");
+            const fieldId = `service-${service.id}-${field.id}`;
+            field.id = fieldId;
+            label.htmlFor = fieldId;
+            field.value = service[field.name] ?? "";
+        }
+        editForm.querySelector("button").textContent = "Save changes";
+        edit.append(summary, editForm);
+        item.appendChild(edit);
+
+        const remove = actionForm(service.delete_url, "Remove service");
+        remove.addEventListener("submit", (event) => {
+            if (!window.confirm("Remove this service and its check history?")) {
+                event.preventDefault();
+            }
+        });
+        item.appendChild(remove);
+
         results.appendChild(item);
+    }
+
+    function actionForm(url, label) {
+        const form = document.createElement("form");
+        form.method = "post";
+        form.action = url;
+
+        const token = document.createElement("input");
+        token.type = "hidden";
+        token.name = "csrf_token";
+        token.value = csrfToken;
+
+        const button = document.createElement("button");
+        button.type = "submit";
+        button.className = "secondary-button";
+        button.textContent = label;
+
+        form.append(token, button);
+        return form;
     }
 
     async function loadServices() {
