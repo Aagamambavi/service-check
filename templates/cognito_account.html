@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+
+{% block title %}Set Up Your Account | Service Check{% endblock %}
+
+{% block content %}
+<section class="hero">
+    <h1>Set up your Service Check account</h1>
+    <p>Verified email: {{ pending.email }}</p>
+</section>
+
+<section class="card">
+    <h2>Link an existing account</h2>
+    <p>Link your existing account to keep your saved services and history.</p>
+
+    <form method="post" action="{{ url_for('cognito_account_setup') }}">
+        <input type="hidden" name="csrf_token" value="{{ pending.csrf }}">
+        <input type="hidden" name="action" value="link">
+
+        <p>
+            <label for="legacy_email">Existing Service Check email</label><br>
+            <input id="legacy_email" name="legacy_email" type="email" autocomplete="username" required>
+        </p>
+        <p>
+            <label for="legacy_password">Existing Service Check password</label><br>
+            <input id="legacy_password" name="legacy_password" type="password" autocomplete="current-password" required>
+        </p>
+
+        <button class="primary-button" type="submit">Link existing account</button>
+    </form>
+</section>
+
+<section class="card">
+    <h2>Create a new account</h2>
+
+    <form method="post" action="{{ url_for('cognito_account_setup') }}">
+        <input type="hidden" name="csrf_token" value="{{ pending.csrf }}">
+        <input type="hidden" name="action" value="create">
+
+        <p>
+            <label for="full_name">Full name</label><br>
+            <input id="full_name" name="full_name" maxlength="100" autocomplete="name" required>
+        </p>
+
+        <button class="secondary-button" type="submit">Create account</button>
+    </form>
+</section>
+{% endblock %}
