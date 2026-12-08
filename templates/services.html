@@ -5,12 +5,12 @@
 {% block content %}
 <section class="hero">
     <h1>Monitored Services</h1>
-    <p>Save, search, and manage monitored services. Run a live check on an approved endpoint.</p>
+    <p>Save, search, and manage monitored services. Approved endpoints run automatically. Open a service's history to see its saved results.</p>
 </section>
 
 <section class="card">
     <h2>Add a service</h2>
-    <p>Select an approved endpoint and choose what counts as a passing check.</p>
+    <p>Type or choose an approved URL and set what counts as a passing check.</p>
 
     <form id="service-form" method="post" action="{{ url_for('services') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -22,12 +22,13 @@
 
         <p>
             <label for="url">Website or API URL</label><br>
-            <select id="url" name="url" required>
-                <option value="">Choose an approved endpoint</option>
+            <input id="url" name="url" type="url" list="approved-urls"
+                   maxlength="2048" required>
+            <datalist id="approved-urls">
                 {% for url in approved_urls %}
-                <option value="{{ url }}">{{ url }}</option>
+                <option value="{{ url }}">
                 {% endfor %}
-            </select>
+            </datalist>
         </p>
 
         <p>

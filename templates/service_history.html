@@ -10,7 +10,7 @@
 
 <section class="card">
     <a href="{{ url_for('services') }}">Back to monitored services</a>
-    <h2>Incidents</h2>
+    <h2>Automatic incidents</h2>
     <p>
         An incident opens after {{ incident_failure_threshold }} consecutive failed checks
         and closes after a passing check. Times are in UTC.
@@ -53,6 +53,51 @@
     {% else %}
     <p>No incidents have been recorded yet.</p>
     {% endif %}
+</section>
+
+<section class="card">
+    <h2>Manual incident reports</h2>
+    {% for report in [none] + reports %}
+    <details{% if report is none %} open{% endif %}>
+        <summary>{{ report.title ~ " (" ~ report.status ~ ")" if report else "New incident report" }}</summary>
+        {% if report %}<p>{{ report.description }}</p>{% endif %}
+
+        <form method="post" action="{{ url_for('change_report', service_id=service.id, report_id=report.id if report else none) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <p>
+                <label>Title
+                    <input name="title" maxlength="100"
+                           value="{{ report.title if report else '' }}" required>
+                </label>
+            </p>
+            <p>
+                <label>Description
+                    <textarea name="description" maxlength="2000" required>{{ report.description if report else '' }}</textarea>
+                </label>
+            </p>
+            <p>
+                <label>Status
+                    <select name="status">
+                        {% for status in report_statuses %}
+                        <option{% if report and report.status == status %} selected{% endif %}>{{ status }}</option>
+                        {% endfor %}
+                    </select>
+                </label>
+            </p>
+            <button class="primary-button" name="action" value="save">
+                {{ "Save changes" if report else "Create report" }}
+            </button>
+        </form>
+
+        {% if report %}
+        <form method="post" action="{{ url_for('change_report', service_id=service.id, report_id=report.id) }}"
+              onsubmit="return confirm('Delete this incident report?')">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="secondary-button" name="action" value="delete">Delete report</button>
+        </form>
+        {% endif %}
+    </details>
+    {% endfor %}
 </section>
 
 <section class="card">
