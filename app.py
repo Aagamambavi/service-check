@@ -120,6 +120,58 @@ class Incident(db.Model):
     suggestion = db.Column(db.String(250), nullable=False)
 
 
+class IncidentReport(db.Model):
+    __tablename__ = "incident_reports"
+
+    id = db.Column(db.Integer, primary_key=True)
+    service_id = db.Column(
+        db.Integer, db.ForeignKey("monitored_services.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    title = db.Column(db.String(100), nullable=False)
+    description = db.Column(db.String(2000), nullable=False)
+    status = db.Column(db.String(20), nullable=False)
+
+
+REPORT_STATUSES = ("Open", "Investigating", "Resolved")
+
+TIPS = (
+    ("Test your backups", "Recovery", "Restore a backup to verify that your data is usable."),
+    ("Keep software updated", "Maintenance", "Install security updates and verify the service afterward."),
+    ("Use least privilege", "Security", "Grant accounts only the permissions needed for their work."),
+    ("Review application logs", "Monitoring", "Look for repeated errors and unexpected sign-in failures."),
+)
+
+
+@app.get("/tips")
+@login_required
+def tips():
+    categories = sorted({tip[1] for tip in TIPS})
+    return render_template("tips.html", categories=categories)
+
+
+@app.get("/api/tips")
+@login_required
+def search_tips():
+    query = request.args.get("query", "").strip().casefold()
+    category = request.args.get("category", "")
+    sort = request.args.get("sort", "title")
+
+    if len(query) > 100 or sort not in ("title", "category"):
+        return {"error": "Enter a shorter search or choose a valid sort."}, 400
+    if category and category not in {tip[1] for tip in TIPS}:
+        return {"error": "Choose a valid category."}, 400
+
+    matches = [
+        {"title": title, "category": group, "description": description}
+        for title, group, description in TIPS
+        if (not category or category == group)
+        and query in f"{title} {group} {description}".casefold()
+    ]
+    matches.sort(key=lambda tip: (tip[sort].casefold(), tip["title"].casefold()))
+    return {"tips": matches}
+
+
 def update_incident(result):
     incident = Incident.query.filter_by(
         service_id=result.service_id,
@@ -338,6 +390,7 @@ def delete_service(service_id):
     ).with_for_update().first_or_404()
     CheckResult.query.filter_by(service_id=service.id).delete()
     Incident.query.filter_by(service_id=service.id).delete()
+    IncidentReport.query.filter_by(service_id=service.id).delete()
     db.session.delete(service)
     db.session.commit()
     flash("Service removed.", "success")
@@ -454,13 +507,72 @@ def service_history(service_id):
         .limit(50)
         .all()
     )
+    reports = (
+        IncidentReport.query.filter_by(service_id=service.id)
+        .order_by(IncidentReport.id.desc())
+        .all()
+    )
+    if "services_csrf" not in session:
+        session["services_csrf"] = secrets.token_urlsafe(32)
     return render_template(
         "service_history.html",
+        reports=reports,
+        report_statuses=REPORT_STATUSES,
+        csrf_token=session["services_csrf"],
         service=service,
         checks=checks,
         incidents=incidents,
         incident_failure_threshold=INCIDENT_FAILURE_THRESHOLD,
     )
+
+
+@app.post("/services/<int:service_id>/reports")
+@app.post("/services/<int:service_id>/reports/<int:report_id>")
+@login_required
+def change_report(service_id, report_id=None):
+    if not valid_form_token():
+        return "Invalid form token. Reload the page and try again.", 400
+
+    service = MonitoredService.query.filter_by(
+        id=service_id, owner_id=current_user.id
+    ).with_for_update().first_or_404()
+
+    report = None
+    if report_id is not None:
+        report = IncidentReport.query.filter_by(
+            id=report_id, service_id=service.id
+        ).first_or_404()
+
+    action = request.form.get("action")
+    if action == "delete" and report is not None:
+        db.session.delete(report)
+        message = "Incident report deleted."
+    elif action == "save":
+        title = request.form.get("title", "").strip()
+        description = request.form.get("description", "").strip()
+        status = request.form.get("status")
+
+        if (
+            not 1 <= len(title) <= 100
+            or not 1 <= len(description) <= 2000
+            or status not in REPORT_STATUSES
+        ):
+            flash("Enter a title, a description, and a valid status.", "error")
+            return redirect(url_for("service_history", service_id=service.id))
+
+        if report is None:
+            report = IncidentReport(service_id=service.id)
+            db.session.add(report)
+        report.title = title
+        report.description = description
+        report.status = status
+        message = "Incident report saved."
+    else:
+        return "Invalid report action.", 400
+
+    db.session.commit()
+    flash(message, "success")
+    return redirect(url_for("service_history", service_id=service.id))
 
 
 def check_saved_services():

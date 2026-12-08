@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Sysadmin Tips | Service Check{% endblock %}
+{% block content %}
+<section class="card">
+    <h1>Sysadmin tips</h1>
+
+    <form id="tips-form" action="{{ url_for('search_tips') }}">
+        <label>Search <input name="query" maxlength="100"></label>
+
+        <label>Category
+            <select name="category">
+                <option value="">All categories</option>
+                {% for category in categories %}
+                <option>{{ category }}</option>
+                {% endfor %}
+            </select>
+        </label>
+
+        <label>Sort by
+            <select name="sort">
+                <option value="title">Title</option>
+                <option value="category">Category</option>
+            </select>
+        </label>
+
+        <button class="primary-button">Search</button>
+    </form>
+
+    <p id="tips-status" role="status"></p>
+    <ul id="tips-results"></ul>
+</section>
+
+<script>
+    const tipsForm = document.getElementById("tips-form");
+    const tipsStatus = document.getElementById("tips-status");
+    const tipsResults = document.getElementById("tips-results");
+    let latestTipsRequest = 0;
+
+    async function loadTips() {
+        const requestNumber = ++latestTipsRequest;
+        const params = new URLSearchParams(new FormData(tipsForm));
+        tipsStatus.textContent = "Loading tips…";
+        tipsResults.replaceChildren();
+
+        try {
+            const response = await fetch(tipsForm.action + "?" + params);
+            if (!response.ok) throw new Error("Could not load tips.");
+
+            const data = await response.json();
+            if (requestNumber !== latestTipsRequest) return;
+
+            for (const tip of data.tips) {
+                const item = document.createElement("li");
+                item.textContent = tip.title + " (" + tip.category + ") — " + tip.description;
+                tipsResults.append(item);
+            }
+
+            tipsStatus.textContent = data.tips.length ? "" : "No matching tips.";
+        } catch {
+            if (requestNumber === latestTipsRequest) {
+                tipsStatus.textContent = "Could not load tips.";
+            }
+        }
+    }
+
+    tipsForm.addEventListener("submit", event => {
+        event.preventDefault();
+        loadTips();
+    });
+    loadTips();
+</script>
+{% endblock %}
